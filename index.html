@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dashboard IoT - Smart Home Door & Anti-Theft</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+    <!-- Library Supabase JS v2 -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body class="bg-slate-900 text-slate-100 font-sans min-h-screen p-6">
+
+    <div class="max-w-7xl mx-auto space-y-6">
+
+    <!-- BANNER ALARM DARURAT (Muncul Otomatis Saat Dibobol) -->
+    <div id="alarm-banner" class="hidden bg-red-600/90 border-2 border-red-400 text-white p-5 rounded-xl shadow-2xl animate-pulse flex flex-col md:flex-row justify-between items-center">
+        <div class="flex items-center space-x-4">
+        <span class="text-4xl">🚨</span>
+        <div>
+            <h2 class="text-xl font-extrabold uppercase tracking-wider">Peringatan Darurat: Indikasi Pembobolan Pintu!</h2>
+            <p id="alarm-detail" class="text-sm text-red-100 font-medium mt-1">Sensor PIR mendeteksi pergerakan paksa saat pintu terkunci.</p>
+        </div>
+        </div>
+        <button onclick="matikanAlarmRemote()" class="mt-4 md:mt-0 bg-white text-red-700 hover:bg-red-100 px-5 py-2.5 rounded-lg font-bold text-sm shadow-lg transition">
+        🛑 Matikan Sirine & Reset Alarm
+        </button>
+    </div>
+    
+    <!-- Header & Status Koneksi -->
+    <div class="flex flex-col lg:flex-row justify-between items-start lg:items-center bg-slate-800 p-5 rounded-xl border border-slate-700 shadow-lg gap-4">
+        <div>
+        <h1 class="text-2xl font-bold text-white">🔐 Smart Home Door Multi-Akses + PIR Anti-Theft</h1>
+        <p class="text-slate-400 text-sm">Monitoring Real-Time MQTT & Cloud Database PostgreSQL (Supabase)</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2.5">
+        <span id="db-status" class="px-3 py-1.5 rounded-full text-xs font-semibold bg-amber-500/20 text-amber-400 border border-amber-500/30">
+            ⏳ Menghubungkan Supabase...
+        </span>
+        <span id="mqtt-status" class="px-3 py-1.5 rounded-full text-xs font-semibold bg-amber-500/20 text-amber-400 border border-amber-500/30">
+            ⏳ Menghubungkan MQTT...
+        </span>
+        <button onclick="toggleModeKontrol()" id="btn-mode" class="bg-emerald-600/30 hover:bg-emerald-600/50 text-emerald-300 border border-emerald-500/40 px-3 py-2 rounded-lg text-xs font-bold transition">
+            ⚙️ Mode: AUTO (5s)
+        </button>
+        <button onclick="aktifkanNotifikasi()" id="btn-notif" class="bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-2 rounded-lg text-xs font-semibold transition">
+            🔔 Izinkan Notifikasi
+        </button>
+        <button onclick="bukaPintuRemote()" class="bg-indigo-600 hover:bg-indigo-500 text-white px-3.5 py-2 rounded-lg text-xs font-semibold transition shadow">
+            🔓 Buka Pintu
+        </button>
+        <button onclick="kunciPintuRemote()" class="bg-slate-700 hover:bg-slate-600 text-white px-3.5 py-2 rounded-lg text-xs font-semibold transition border border-slate-600">
+            🔒 Kunci Manual
+        </button>
+        </div>
+    </div>
+
+    <!-- Kartu Perhitungan Statistik (5 KPI Cards) -->
+    <div class="grid grid-cols-1 md:grid-cols-5 gap-4">
+        <div class="bg-slate-800 p-5 rounded-xl border border-slate-700">
+        <p class="text-slate-400 text-xs uppercase font-semibold">Status Pintu</p>
+        <h2 id="door-state" class="text-xl font-bold text-emerald-400 mt-2">🔒 Terkunci</h2>
+        <p id="last-method" class="text-xs text-slate-400 mt-1">Aman terkendali</p>
+        </div>
+
+      <div class="bg-slate-800 p-5 rounded-xl border border-slate-700">
+        <p class="text-slate-400 text-xs uppercase font-semibold">Total Aktivitas</p>
+        <h2 id="total-akses" class="text-3xl font-bold text-white mt-2">0</h2>
+        <p class="text-xs text-slate-400 mt-1">Tersimpan di Supabase</p>
+      </div>
+
+      <div class="bg-slate-800 p-5 rounded-xl border border-slate-700">
+        <p class="text-slate-400 text-xs uppercase font-semibold">Akses Sah</p>
+        <div class="flex items-baseline space-x-2 mt-2">
+          <h2 id="total-berhasil" class="text-3xl font-bold text-emerald-400">0</h2>
+          <span id="persen-berhasil" class="text-xs text-emerald-500 font-semibold">(0%)</span>
+        </div>
+        <p class="text-xs text-slate-400 mt-1">Otorisasi valid</p>
+      </div>
+
+      <div class="bg-slate-800 p-5 rounded-xl border border-slate-700">
+        <p class="text-slate-400 text-xs uppercase font-semibold">Akses Ditolak</p>
+        <div class="flex items-baseline space-x-2 mt-2">
+          <h2 id="total-gagal" class="text-3xl font-bold text-amber-400">0</h2>
+          <span id="persen-gagal" class="text-xs text-amber-500 font-semibold">(0%)</span>
+        </div>
+        <p class="text-xs text-slate-400 mt-1">Salah PIN/RFID/Jari</p>
+      </div>
+
+      <div class="bg-slate-800 p-5 rounded-xl border border-red-500/40">
+        <p class="text-red-400 text-xs uppercase font-bold">🚨 Insiden Bobol</p>
+        <h2 id="total-bahaya" class="text-3xl font-extrabold text-red-500 mt-2">0</h2>
+        <p class="text-xs text-slate-400 mt-1">Deteksi PIR / Paksa</p>
+      </div>
+    </div>
+
+    <!-- Bagian Grafik (Chart.js) -->
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+      <div class="bg-slate-800 p-5 rounded-xl border border-slate-700 md:col-span-2">
+        <h3 class="text-base font-semibold text-white mb-4">📊 Statistik Aktivitas Sensor & Keamanan</h3>
+        <div class="h-64">
+          <canvas id="methodChart"></canvas>
+        </div>
+      </div>
+
+      <div class="bg-slate-800 p-5 rounded-xl border border-slate-700">
+        <h3 class="text-base font-semibold text-white mb-4">🛡️ Distribusi Keamanan</h3>
+        <div class="h-64 flex justify-center items-center">
+          <canvas id="ratioChart"></canvas>
+        </div>
+      </div>
+    </div>
+
+    <!-- Tabel Riwayat Log Real-Time -->
+    <div class="bg-slate-800 p-5 rounded-xl border border-slate-700">
+      <div class="flex justify-between items-center mb-4">
+        <h3 class="text-base font-semibold text-white">📋 Log Aktivitas & Notifikasi Alarm Real-Time</h3>
+        <button onclick="muatHistoriSupabase()" class="text-xs bg-slate-700 hover:bg-slate-600 px-3 py-1.5 rounded-lg text-slate-200 transition">
+          🔄 Sinkronisasi Ulang DB
+        </button>
+      </div>
+      <div class="overflow-x-auto max-h-96">
+        <table class="w-full text-left border-collapse">
+          <thead class="sticky top-0 bg-slate-800">
+            <tr class="border-b border-slate-700 text-slate-400 text-xs uppercase">
+              <th class="py-3 px-4">Waktu</th>
+              <th class="py-3 px-4">Sumber / Sensor</th>
+              <th class="py-3 px-4">Kategori</th>
+              <th class="py-3 px-4">Detail Kejadian</th>
+              <th class="py-3 px-4">Status Pintu</th>
+            </tr>
+          </thead>
+          <tbody id="log-table-body" class="text-sm divide-y divide-slate-700/50">
+            <tr id="empty-row">
+              <td colspan="5" class="py-6 text-center text-slate-500">Memuat data dari Supabase...</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+  </div>
+
+  <script>
+    // =========================================================================
+    // 1. KONFIGURASI SUPABASE (GANTI 2 BARIS INI DENGAN MILIK ANDA)
+    // =========================================================================
+    const SUPABASE_URL = 'https://yrttolxsaiougupeszaz.supabase.co';         // Contoh: https://xyz123.supabase.co
+    const SUPABASE_KEY = 'sb_publishable_hTpD62jDukvlfWYgjyF0rg_9IM0thzC';     // Publishable key / anon key
+
+    const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+    // =========================================================================
+    // 2. KONFIGURASI MQTT
+    // =========================================================================
+    const topicLog = 'smarthome/kelompok_iot/pintu/log';
+    const topicControl = 'smarthome/kelompok_iot/pintu/kontrol';
+    const topicMode = 'smarthome/kelompok_iot/pintu/mode';
+    let currentMode = 'AUTO';
+
+    const client = mqtt.connect('wss://broker.emqx.io:8084/mqtt', {
+      clientId: 'WebDash_' + Math.random().toString(16).substring(2, 8)
+    });
+
+    const statusBadge = document.getElementById('mqtt-status');
+
+    client.on('connect', () => {
+      statusBadge.innerHTML = '🟢 Terhubung ke MQTT';
+      statusBadge.className = 'px-3 py-1.5 rounded-full text-xs font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30';
+      client.subscribe(topicLog);
+    });
+
+    client.on('error', () => {
+      statusBadge.innerHTML = '🔴 MQTT Terputus';
+      statusBadge.className = 'px-3 py-1.5 rounded-full text-xs font-semibold bg-red-500/20 text-red-400 border border-red-500/30';
+    });
+
+    // =========================================================================
+    // 3. FITUR NOTIFIKASI & SIRINE BROWSER
+    // =========================================================================
+    function aktifkanNotifikasi() {
+      if ("Notification" in window) {
+        Notification.requestPermission().then(permission => {
+          if (permission === "granted") {
+            document.getElementById('btn-notif').innerText = "🔔 Notifikasi Aktif";
+            document.getElementById('btn-notif').className = "bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 px-3 py-2 rounded-lg text-xs font-semibold";
+          }
+        });
+      }
+    }
+
+    function bunyikanSirineWeb() {
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(880, ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(440, ctx.currentTime + 0.4);
+        gain.gain.setValueAtTime(0.2, ctx.currentTime);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.5);
+      } catch (e) {}
+    }
+
+    function kirimNotifikasiDarurat(detail) {
+      bunyikanSirineWeb();
+      if ("Notification" in window && Notification.permission === "granted") {
+        new Notification("🚨 PERINGATAN PEMBOBOLAN PINTU!", { body: detail });
+      }
+    }
+
+    // =========================================================================
+    // 4. DATA STATISTIK & GRAFIK (CHART.JS)
+    // =========================================================================
+    let stats = {
+      total: 0, berhasil: 0, gagal: 0, bahaya: 0,
+      metode: {
+        Keypad: { berhasil: 0, gagal: 0 },
+        RFID: { berhasil: 0, gagal: 0 },
+        Fingerprint: { berhasil: 0, gagal: 0 },
+        PIR_Keamanan: { bahaya: 0 }
+      }
+    };
+
+    const methodChart = new Chart(document.getElementById('methodChart').getContext('2d'), {
+      type: 'bar',
+      data: {
+        labels: ['Keypad (PIN)', 'Kartu RFID', 'Fingerprint', 'Sensor PIR / Paksa'],
+        datasets: [
+          { label: 'Berhasil (Sah)', data: [0, 0, 0, 0], backgroundColor: '#10b981', borderRadius: 6 },
+          { label: 'Ditolak (Gagal)', data: [0, 0, 0, 0], backgroundColor: '#f59e0b', borderRadius: 6 },
+          { label: 'Pembobolan (Alarm)', data: [0, 0, 0, 0], backgroundColor: '#ef4444', borderRadius: 6 }
+        ]
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        scales: {
+          y: { beginAtZero: true, ticks: { stepSize: 1, color: '#94a3b8' }, grid: { color: '#334155' } },
+          x: { ticks: { color: '#94a3b8' }, grid: { display: false } }
+        },
+        plugins: { legend: { labels: { color: '#e2e8f0' } } }
+      }
+    });
+
+    const ratioChart = new Chart(document.getElementById('ratioChart').getContext('2d'), {
+      type: 'doughnut',
+      data: {
+        labels: ['Akses Sah', 'Akses Ditolak', 'Pembobolan (PIR)'],
+        datasets: [{ data: [0, 0, 0], backgroundColor: ['#10b981', '#f59e0b', '#ef4444'], borderWidth: 0 }]
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        plugins: { legend: { position: 'bottom', labels: { color: '#e2e8f0' } } }
+      }
+    });
+
+    // =========================================================================
+    // 5. FUNGSI BACA & SIMPAN DATA KE SUPABASE
+    // =========================================================================
+    async function muatHistoriSupabase() {
+      const dbBadge = document.getElementById('db-status');
+      try {
+        // Ambil 100 log terbaru dari tabel access_history_logs
+        const { data: logs, error: logErr } = await db
+          .from('access_history_logs')
+          .select('*')
+          .order('id', { ascending: false })
+          .limit(100);
+
+        if (logErr) throw logErr;
+
+        // Ambil status terakhir dari tabel device_state
+        const { data: stateRow } = await db
+          .from('device_state')
+          .select('*')
+          .eq('device_id', 'esp32-smartdoor-01')
+          .single();
+
+        dbBadge.innerHTML = '🟢 Supabase Terhubung';
+        dbBadge.className = 'px-3 py-1.5 rounded-full text-xs font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30';
+
+        // Reset statistik lokal sebelum dihitung ulang dari database
+        stats = {
+          total: 0, berhasil: 0, gagal: 0, bahaya: 0,
+          metode: {
+            Keypad: { berhasil: 0, gagal: 0 },
+            RFID: { berhasil: 0, gagal: 0 },
+            Fingerprint: { berhasil: 0, gagal: 0 },
+            PIR_Keamanan: { bahaya: 0 }
+          }
+        };
+
+        const tbody = document.getElementById('log-table-body');
+        tbody.innerHTML = '';
+
+        if (!logs || logs.length === 0) {
+          tbody.innerHTML = '<tr id="empty-row"><td colspan="5" class="py-6 text-center text-slate-500">Belum ada data tersimpan di Supabase. Silakan uji dari Wokwi.</td></tr>';
+        } else {
+          // Balik urutan agar data terlama diproses dulu, terbaru muncul di atas tabel
+          logs.reverse().forEach(row => updateDashboard(row, false));
+        }
+
+        if (stateRow && stateRow.control_mode) {
+          currentMode = stateRow.control_mode;
+          perbaruiTombolMode();
+        }
+      } catch (err) {
+        console.error('Supabase Error:', err.message);
+        dbBadge.innerHTML = '🔴 Gagal Konek Supabase';
+        dbBadge.className = 'px-3 py-1.5 rounded-full text-xs font-semibold bg-red-500/20 text-red-400 border border-red-500/30';
+      }
+    }
+
+    async function simpanKeSupabase(data) {
+      const deviceId = data.device_id || 'esp32-smartdoor-01';
+      const servoDeg = data.servo_deg !== undefined ? data.servo_deg : (data.pintu === 'Terbuka' ? 90 : 0);
+      const pirMotion = data.pir_motion !== undefined ? data.pir_motion : (data.status === 'Bahaya' ? 1 : 0);
+      const failCount = data.fail_count !== undefined ? data.fail_count : 0;
+      const alarmActive = data.alarm_active !== undefined ? data.alarm_active : (data.status === 'Bahaya');
+      const modeNow = data.control_mode || currentMode;
+
+      try {
+        // 1. Insert ke tabel historical (access_history_logs)
+        await db.from('access_history_logs').insert([{
+          device_id: deviceId,
+          metode: data.metode || 'Unknown',
+          status: data.status || 'Berhasil',
+          detail: data.detail || '-',
+          pintu: data.pintu || 'Terkunci',
+          servo_deg: servoDeg,
+          pir_motion: pirMotion,
+          fail_count: failCount
+        }]);
+
+        // 2. Update tabel latest state (device_state)
+        await db.from('device_state').upsert([{
+          device_id: deviceId,
+          pintu: data.pintu || 'Terkunci',
+          servo_deg: servoDeg,
+          pir_motion: pirMotion,
+          fail_count: failCount,
+          alarm_active: alarmActive,
+          control_mode: modeNow,
+          updated_at: new Date().toISOString()
+        }]);
+      } catch (err) {
+        console.error('Gagal simpan ke Supabase:', err.message);
+      }
+    }
+
+    // Muat data histori otomatis saat halaman dibuka
+    window.addEventListener('DOMContentLoaded', muatHistoriSupabase);
+
+    // =========================================================================
+    // 6. TERIMA DATA REAL-TIME DARI WOKWI (MQTT)
+    // =========================================================================
+    client.on('message', (topic, message) => {
+      if (topic === topicLog) {
+        try {
+          const data = JSON.parse(message.toString());
+          updateDashboard(data, true);
+          simpanKeSupabase(data);
+        } catch (e) {
+          console.error('JSON Error:', e);
+        }
+      }
+    });
+
+    function updateDashboard(data, isRealtime = true) {
+      stats.total++;
+      const alarmBanner = document.getElementById('alarm-banner');
+      const doorStateEl = document.getElementById('door-state');
+
+      if (data.control_mode) {
+        currentMode = data.control_mode;
+        perbaruiTombolMode();
+      }
+
+      if (data.status === 'Berhasil') {
+        stats.berhasil++;
+        if (stats.metode[data.metode]) stats.metode[data.metode].berhasil++;
+        alarmBanner.classList.add('hidden');
+      } else if (data.status === 'Gagal') {
+        stats.gagal++;
+        if (stats.metode[data.metode]) stats.metode[data.metode].gagal++;
+      } else if (data.status === 'Bahaya') {
+        stats.bahaya++;
+        stats.metode.PIR_Keamanan.bahaya++;
+        document.getElementById('alarm-detail').innerText = `${data.metode}: ${data.detail}`;
+        alarmBanner.classList.remove('hidden');
+        if (isRealtime) kirimNotifikasiDarurat(`${data.metode} - ${data.detail}`);
+      }
+
+      // Hitung Persentase
+      document.getElementById('total-akses').innerText = stats.total;
+      document.getElementById('total-berhasil').innerText = stats.berhasil;
+      document.getElementById('persen-berhasil').innerText = `(${((stats.berhasil / stats.total) * 100).toFixed(0)}%)`;
+      document.getElementById('total-gagal').innerText = stats.gagal;
+      document.getElementById('persen-gagal').innerText = `(${((stats.gagal / stats.total) * 100).toFixed(0)}%)`;
+      document.getElementById('total-bahaya').innerText = stats.bahaya;
+
+      // Update Kartu Status Pintu
+      document.getElementById('last-method').innerText = `${data.metode}: ${data.detail}`;
+      if (data.status === 'Bahaya') {
+        doorStateEl.innerText = '🚨 DIBOBOL!';
+        doorStateEl.className = 'text-xl font-extrabold text-red-500 mt-2 animate-bounce';
+      } else if (data.pintu === 'Terbuka') {
+        doorStateEl.innerText = '🔓 Terbuka Sah';
+        doorStateEl.className = 'text-xl font-bold text-amber-400 mt-2';
+        if (isRealtime && currentMode === 'AUTO') {
+          setTimeout(() => {
+            doorStateEl.innerText = '🔒 Terkunci';
+            doorStateEl.className = 'text-xl font-bold text-emerald-400 mt-2';
+          }, 5000);
+        }
+      } else {
+        doorStateEl.innerText = '🔒 Terkunci';
+        doorStateEl.className = 'text-xl font-bold text-emerald-400 mt-2';
+      }
+
+      // Update Grafik
+      methodChart.data.datasets[0].data = [stats.metode.Keypad.berhasil, stats.metode.RFID.berhasil, stats.metode.Fingerprint.berhasil, 0];
+      methodChart.data.datasets[1].data = [stats.metode.Keypad.gagal, stats.metode.RFID.gagal, stats.metode.Fingerprint.gagal, 0];
+      methodChart.data.datasets[2].data = [0, 0, 0, stats.metode.PIR_Keamanan.bahaya];
+      methodChart.update();
+
+      ratioChart.data.datasets[0].data = [stats.berhasil, stats.gagal, stats.bahaya];
+      ratioChart.update();
+
+      // Tambah Baris ke Tabel Log
+      const emptyRow = document.getElementById('empty-row');
+      if (emptyRow) emptyRow.remove();
+
+      let badge = '';
+      if (data.status === 'Berhasil') badge = '<span class="px-2 py-1 rounded text-xs font-semibold bg-emerald-500/20 text-emerald-400">Berhasil</span>';
+      else if (data.status === 'Gagal') badge = '<span class="px-2 py-1 rounded text-xs font-semibold bg-amber-500/20 text-amber-400">Ditolak</span>';
+      else badge = '<span class="px-2 py-1 rounded text-xs font-bold bg-red-600 text-white animate-pulse">🚨 PEMBOBOLAN</span>';
+
+      const waktuStr = data.timestamp ? new Date(data.timestamp).toLocaleTimeString('id-ID') : new Date().toLocaleTimeString('id-ID');
+
+      const row = `
+        <tr class="${data.status === 'Bahaya' ? 'bg-red-950/40' : 'hover:bg-slate-700/30'} transition">
+          <td class="py-3 px-4 text-slate-300 font-mono text-xs">${waktuStr}</td>
+          <td class="py-3 px-4 font-semibold text-white">${data.metode}</td>
+          <td class="py-3 px-4">${badge}</td>
+          <td class="py-3 px-4 text-slate-200">${data.detail}</td>
+          <td class="py-3 px-4 font-semibold ${data.status === 'Bahaya' ? 'text-red-400' : 'text-slate-300'}">${data.pintu}</td>
+        </tr>
+      `;
+      document.getElementById('log-table-body').insertAdjacentHTML('afterbegin', row);
+    }
+
+    // =========================================================================
+    // 7. KONTROL DARI WEBSITE KE WOKWI
+    // =========================================================================
+    function bukaPintuRemote() {
+      if (client.connected) client.publish(topicControl, 'UNLOCK');
+    }
+    function kunciPintuRemote() {
+      if (client.connected) client.publish(topicControl, 'LOCK');
+    }
+    function matikanAlarmRemote() {
+      if (client.connected) client.publish(topicControl, 'RESET_ALARM');
+    }
+    function toggleModeKontrol() {
+      const nextMode = currentMode === 'AUTO' ? 'MANUAL' : 'AUTO';
+      if (client.connected) client.publish(topicMode, nextMode);
+    }
+    function perbaruiTombolMode() {
+      const btn = document.getElementById('btn-mode');
+      if (currentMode === 'AUTO') {
+        btn.innerText = '⚙️ Mode: AUTO (5s)';
+        btn.className = 'bg-emerald-600/30 hover:bg-emerald-600/50 text-emerald-300 border border-emerald-500/40 px-3 py-2 rounded-lg text-xs font-bold transition';
+      } else {
+        btn.innerText = '🛠️ Mode: MANUAL (Tahan)';
+        btn.className = 'bg-amber-600/30 hover:bg-amber-600/50 text-amber-300 border border-amber-500/40 px-3 py-2 rounded-lg text-xs font-bold transition';
+      }
+    }
+  </script>
+</body>
+</html>
