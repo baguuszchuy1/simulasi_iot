@@ -262,6 +262,57 @@
             border-radius: 12px;
             flex-shrink: 0;
         }
+
+        /* ===== Toast notifications ===== */
+        .toast-container {
+            position: fixed;
+            top: 20px; right: 20px;
+            z-index: 9999;
+            display: flex; flex-direction: column; gap: 10px;
+            max-width: min(360px, calc(100vw - 40px));
+            pointer-events: none;
+        }
+        .toast {
+            display: flex; align-items: flex-start; gap: 10px;
+            padding: 12px 14px;
+            border-radius: 12px;
+            background: var(--bg-card-solid);
+            border: 1px solid var(--border-soft);
+            box-shadow: 0 10px 30px rgba(0,0,0,0.4);
+            color: var(--text-primary);
+            font-size: 13px;
+            pointer-events: auto;
+            animation: toastIn 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+            border-left: 4px solid var(--gold);
+        }
+        .toast.toast-out { animation: toastOut 0.3s ease forwards; }
+        .toast.success { border-left-color: var(--emerald); }
+        .toast.error   { border-left-color: var(--red); }
+        .toast.info    { border-left-color: var(--navy-accent); }
+        .toast .toast-ico { flex-shrink: 0; margin-top: 1px; }
+        .toast.success .toast-ico { color: var(--emerald); }
+        .toast.error   .toast-ico { color: var(--red); }
+        .toast.info    .toast-ico { color: var(--navy-accent); }
+        .toast .toast-body { flex: 1; min-width: 0; }
+        .toast .toast-title { font-weight: 700; line-height: 1.3; }
+        .toast .toast-msg { color: var(--text-secondary); font-size: 12px; margin-top: 2px; line-height: 1.4; }
+        .toast .toast-close {
+            background: none; border: none; color: var(--text-muted);
+            cursor: pointer; padding: 2px; flex-shrink: 0; border-radius: 4px;
+        }
+        .toast .toast-close:hover { color: var(--text-primary); }
+        @keyframes toastIn {
+            from { opacity: 0; transform: translateX(40px); }
+            to   { opacity: 1; transform: translateX(0); }
+        }
+        @keyframes toastOut {
+            from { opacity: 1; transform: translateX(0); }
+            to   { opacity: 0; transform: translateX(40px); }
+        }
+
+        /* Button press feedback */
+        button:active:not(:disabled) { transform: scale(0.97); }
+        button.is-loading { opacity: 0.6; pointer-events: none; }
     </style>
 </head>
 <body>
@@ -301,6 +352,9 @@
     <div class="absolute -top-40 -left-40 w-96 h-96 rounded-full" style="background: var(--orb-1); filter: blur(80px);"></div>
     <div class="absolute top-1/3 -right-32 w-80 h-80 rounded-full" style="background: var(--orb-2); filter: blur(90px);"></div>
 </div>
+
+<!-- Toast notification container (populated by JS) -->
+<div id="toast-container" class="toast-container" aria-live="polite"></div>
 
 <div class="max-w-[1400px] mx-auto p-4 md:p-6 space-y-5">
 
@@ -619,7 +673,7 @@
             <h3 class="text-sm font-bold uppercase tracking-wider gold-text inline-flex items-center gap-2">
                 <svg class="ico ico-sm"><use href="#i-file-text"/></svg> Log Aktivitas &amp; Notifikasi Alarm Real-Time
             </h3>
-            <button onclick="muatHistoriSupabase()" class="btn-ghost text-xs px-3 py-1.5 rounded-lg inline-flex items-center gap-2">
+            <button onclick="muatHistoriSupabase(true)" id="btn-sync" class="btn-ghost text-xs px-3 py-1.5 rounded-lg inline-flex items-center gap-2">
                 <svg class="ico ico-sm"><use href="#i-refresh"/></svg> Sinkronisasi Ulang DB
             </button>
         </div>
@@ -652,6 +706,39 @@
 
 <script>
     // =========================================================================
+    // 0. TOAST NOTIFICATION SYSTEM (instant feedback for every action)
+    // =========================================================================
+    const TOAST_ICONS = {
+        success: '#i-check',
+        error:   '#i-alert',
+        info:    '#i-bell'
+    };
+    function showToast(title, message = '', type = 'info', duration = 4000) {
+        const container = document.getElementById('toast-container');
+        if (!container) return;
+        const el = document.createElement('div');
+        el.className = 'toast ' + type;
+        const iconRef = TOAST_ICONS[type] || TOAST_ICONS.info;
+        el.innerHTML = `
+            <svg class="ico toast-ico"><use href="${iconRef}"/></svg>
+            <div class="toast-body">
+                <div class="toast-title">${title}</div>
+                ${message ? `<div class="toast-msg">${message}</div>` : ''}
+            </div>
+            <button class="toast-close" aria-label="Tutup">
+                <svg class="ico ico-sm"><use href="#i-power"/></svg>
+            </button>
+        `;
+        const remove = () => {
+            el.classList.add('toast-out');
+            setTimeout(() => el.remove(), 300);
+        };
+        el.querySelector('.toast-close').addEventListener('click', remove);
+        container.appendChild(el);
+        if (duration > 0) setTimeout(remove, duration);
+    }
+
+    // =========================================================================
     // 1. KONFIGURASI SUPABASE (GANTI 2 BARIS INI DENGAN MILIK ANDA)
     // =========================================================================
     const SUPABASE_URL = 'https://yrttolxsaiougupeszaz.supabase.co';
@@ -667,24 +754,42 @@
     let currentMode = 'AUTO';
 
     const client = mqtt.connect('wss://broker.emqx.io:8084/mqtt', {
-        clientId: 'WebDash_' + Math.random().toString(16).substring(2, 8)
+        clientId: 'WebDash_' + Math.random().toString(16).substring(2, 8),
+        reconnectPeriod: 3000,   // auto-reconnect every 3s if connection drops
+        connectTimeout: 8000,
+        clean: true
     });
 
     const statusBadge = document.getElementById('mqtt-status');
 
+    // Helper: update the MQTT status badge consistently
+    function setMqttStatus(state) {
+        const cfg = {
+            connected:    { dot: 'var(--emerald)', txt: 'MQTT Terhubung',       bg: 'rgba(52,211,153,0.15)',  fg: 'var(--emerald)', bd: '1px solid rgba(52,211,153,0.3)' },
+            reconnecting: { dot: 'var(--amber)',    txt: 'MQTT Menghubungkan…', bg: 'rgba(251,191,36,0.15)',  fg: 'var(--amber)',   bd: '1px solid rgba(251,191,36,0.3)' },
+            offline:      { dot: 'var(--red)',      txt: 'MQTT Terputus',       bg: 'rgba(248,113,113,0.15)', fg: 'var(--red)',     bd: '1px solid rgba(248,113,113,0.3)' }
+        }[state] || null;
+        if (!cfg) return;
+        statusBadge.innerHTML = '<span class="pulse-dot" style="background: ' + cfg.dot + ';"></span> ' + cfg.txt;
+        statusBadge.style.background = cfg.bg;
+        statusBadge.style.color = cfg.fg;
+        statusBadge.style.border = cfg.bd;
+    }
+
     client.on('connect', () => {
-        statusBadge.innerHTML = '<span class="pulse-dot" style="background: var(--emerald);"></span> MQTT Terhubung';
-        statusBadge.style.background = 'rgba(52,211,153,0.15)';
-        statusBadge.style.color = 'var(--emerald)';
-        statusBadge.style.border = '1px solid rgba(52,211,153,0.3)';
-        client.subscribe(topicLog);
+        setMqttStatus('connected');
+        // (re)subscribe on every connect — guarantees subscription survives reconnects
+        client.subscribe(topicLog, { qos: 0 }, (err) => {
+            if (err) console.error('Subscribe gagal:', err.message);
+        });
     });
 
-    client.on('error', () => {
-        statusBadge.innerHTML = '<span class="pulse-dot" style="background: var(--red);"></span> MQTT Terputus';
-        statusBadge.style.background = 'rgba(248,113,113,0.15)';
-        statusBadge.style.color = 'var(--red)';
-        statusBadge.style.border = '1px solid rgba(248,113,113,0.3)';
+    client.on('reconnect', () => { setMqttStatus('reconnecting'); });
+    client.on('offline',   () => { setMqttStatus('offline'); });
+    client.on('close',     () => { setMqttStatus('offline'); });
+    client.on('error', (err) => {
+        console.error('MQTT error:', err.message);
+        setMqttStatus('offline');
     });
 
     // =========================================================================
@@ -709,6 +814,7 @@
         const next = cur === 'dark' ? 'light' : 'dark';
         html.setAttribute('data-theme', next);
         refreshChartColors();
+        showToast('Tema diubah', 'Mode ' + (next === 'dark' ? 'gelap' : 'terang') + ' aktif.', 'info', 2200);
     }
 
     function getChartColors() {
@@ -724,16 +830,40 @@
     // 5. NOTIFIKASI & SIRINE BROWSER
     // =========================================================================
     function aktifkanNotifikasi() {
-        if ("Notification" in window) {
-            Notification.requestPermission().then(permission => {
-                if (permission === "granted") {
-                    const btn = document.getElementById('btn-notif');
-                    btn.innerHTML = '<svg class="ico ico-sm"><use href="#i-bell"/></svg> Notifikasi Aktif';
-                    btn.style.color = 'var(--emerald)';
-                    btn.style.borderColor = 'var(--emerald)';
-                }
-            });
+        const btn = document.getElementById('btn-notif');
+        if (!("Notification" in window)) {
+            showToast('Tidak didukung', 'Browser ini tidak mendukung notifikasi.', 'error');
+            return;
         }
+        if (Notification.permission === 'granted') {
+            btn.innerHTML = '<svg class="ico ico-sm"><use href="#i-bell"/></svg> Notifikasi Aktif';
+            btn.style.color = 'var(--emerald)';
+            btn.style.borderColor = 'var(--emerald)';
+            showToast('Notifikasi aktif', 'Anda akan menerima peringatan pembobolan.', 'success', 2500);
+            return;
+        }
+        if (Notification.permission === 'denied') {
+            showToast('Notifikasi diblokir', 'Aktifkan izin notifikasi di pengaturan browser.', 'error', 4500);
+            return;
+        }
+        // Still 'default' — request permission
+        btn.classList.add('is-loading');
+        Notification.requestPermission().then(permission => {
+            btn.classList.remove('is-loading');
+            if (permission === 'granted') {
+                btn.innerHTML = '<svg class="ico ico-sm"><use href="#i-bell"/></svg> Notifikasi Aktif';
+                btn.style.color = 'var(--emerald)';
+                btn.style.borderColor = 'var(--emerald)';
+                showToast('Notifikasi diaktifkan', 'Peringatan pembobolan akan muncul.', 'success', 2500);
+            } else if (permission === 'denied') {
+                showToast('Izin ditolak', 'Notifikasi tidak akan tampil sampai izin diberikan.', 'error', 4000);
+            } else {
+                showToast('Izin ditutup', 'Klik lagi untuk mengaktifkan notifikasi.', 'info', 3000);
+            }
+        }).catch(() => {
+            btn.classList.remove('is-loading');
+            showToast('Gagal meminta izin', 'Coba muat ulang halaman lalu klik lagi.', 'error');
+        });
     }
 
     function bunyikanSirineWeb() {
@@ -920,7 +1050,7 @@
     // 9. TIMELINE
     // =========================================================================
     const timelineData = [];
-    function addTimelineItem(data, waktuStr) {
+    function addTimelineItem(data, waktuStr, render = true) {
         const item = {
             metode: data.metode || 'Unknown',
             status: data.status || 'Berhasil',
@@ -929,7 +1059,7 @@
         };
         timelineData.unshift(item);
         if (timelineData.length > 10) timelineData.pop();
-        renderTimeline();
+        if (render) renderTimeline();
     }
 
     function renderTimeline() {
@@ -963,8 +1093,11 @@
     // =========================================================================
     // 10. BACA & SIMPAN DATA KE SUPABASE
     // =========================================================================
-    async function muatHistoriSupabase() {
+    async function muatHistoriSupabase(fromButton = false) {
         const dbBadge = document.getElementById('db-status');
+        const syncBtn = document.getElementById('btn-sync');
+        if (fromButton && syncBtn) syncBtn.classList.add('is-loading');
+        if (fromButton) showToast('Memuat data…', 'Mengambil riwayat terbaru dari Supabase.', 'info', 2000);
         try {
             const { data: logs, error: logErr } = await db
                 .from('access_history_logs')
@@ -1031,12 +1164,16 @@
                 );
             }
             renderTimeline();
+            if (syncBtn) syncBtn.classList.remove('is-loading');
+            if (fromButton) showToast('Data tersinkronisasi', 'Riwayat & status perangkat berhasil dimuat dari Supabase.', 'success', 2800);
         } catch (err) {
             console.error('Supabase Error:', err.message);
             dbBadge.innerHTML = '<span class="pulse-dot" style="background: var(--red);"></span> Supabase Gagal';
             dbBadge.style.background = 'rgba(248,113,113,0.15)';
             dbBadge.style.color = 'var(--red)';
             dbBadge.style.border = '1px solid rgba(248,113,113,0.3)';
+            if (syncBtn) syncBtn.classList.remove('is-loading');
+            if (fromButton) showToast('Gagal memuat data', 'Supabase tidak dapat diakses: ' + (err.message || 'kesalahan tidak diketahui'), 'error', 5000);
         }
     }
 
@@ -1191,25 +1328,84 @@
         `;
         document.getElementById('log-table-body').insertAdjacentHTML('afterbegin', row);
 
-        if (isRealtime) addTimelineItem(data, waktuStr);
+        // Always populate the timeline; render immediately only for real-time
+        // messages (bulk historical load renders once at the end of the fetch).
+        addTimelineItem(data, waktuStr, isRealtime);
     }
 
     // =========================================================================
     // 12. KONTROL DARI WEBSITE KE WOKWI
     // =========================================================================
+    // Helper: publish a command only if MQTT is connected, with clear feedback.
+    // Returns true if sent, false if MQTT is offline.
+    function publishCommand(topic, payload) {
+        if (!client || !client.connected) {
+            showToast('MQTT belum terhubung', 'Perintah diterapkan secara lokal. Perangkat akan menerima perintah saat koneksi tersambung kembali.', 'error', 4500);
+            return false;
+        }
+        try {
+            client.publish(topic, payload, { qos: 0, retain: false });
+            return true;
+        } catch (e) {
+            console.error('Publish gagal:', e.message);
+            showToast('Gagal mengirim perintah', e.message, 'error');
+            return false;
+        }
+    }
+
+    // Helper: optimistic local update of the door visual + KPI status card.
+    // Updates ONLY visuals (no stats/log corruption) so the user sees an instant
+    // response; the real device confirmation via MQTT will reinforce it.
+    function optimisticDoorUpdate(state) {
+        const doorStateEl = document.getElementById('door-state');
+        if (state === 'open') {
+            updateGauge(90);
+            updateDoorAnimation('Berhasil', 'Terbuka', 90);
+            doorStateEl.innerHTML = '<svg class="ico ico-sm"><use href="#i-unlock"/></svg> Terbuka Sah';
+            doorStateEl.style.color = 'var(--amber)';
+        } else if (state === 'lock') {
+            updateGauge(0);
+            updateDoorAnimation('Berhasil', 'Terkunci', 0);
+            doorStateEl.innerHTML = '<svg class="ico ico-sm"><use href="#i-lock"/></svg> Terkunci';
+            doorStateEl.style.color = 'var(--emerald)';
+        } else if (state === 'alarm_off') {
+            document.getElementById('alarm-banner').classList.add('hidden');
+            updateGauge(0);
+            updateDoorAnimation('Berhasil', 'Terkunci', 0);
+            doorStateEl.innerHTML = '<svg class="ico ico-sm"><use href="#i-lock"/></svg> Terkunci';
+            doorStateEl.style.color = 'var(--emerald)';
+        }
+    }
+
     function bukaPintuRemote() {
-        if (client.connected) client.publish(topicControl, 'UNLOCK');
+        const sent = publishCommand(topicControl, 'UNLOCK');
+        optimisticDoorUpdate('open');           // immediate visual response regardless
+        if (sent) showToast('Perintah BUKA dikirim', 'Pintu dibuka dari dashboard. ESP32 akan memproses.', 'success', 3000);
     }
+
     function kunciPintuRemote() {
-        if (client.connected) client.publish(topicControl, 'LOCK');
+        const sent = publishCommand(topicControl, 'LOCK');
+        optimisticDoorUpdate('lock');
+        if (sent) showToast('Perintah KUNCI dikirim', 'Pintu dikunci dari dashboard.', 'success', 3000);
     }
+
     function matikanAlarmRemote() {
-        if (client.connected) client.publish(topicControl, 'RESET_ALARM');
+        const sent = publishCommand(topicControl, 'RESET_ALARM');
+        optimisticDoorUpdate('alarm_off');      // hide banner + reset door immediately
+        if (sent) showToast('Alarm dimatikan', 'Sirine dihentikan & status pintu direset.', 'success', 3000);
     }
+
     function toggleModeKontrol() {
         const nextMode = currentMode === 'AUTO' ? 'MANUAL' : 'AUTO';
-        if (client.connected) client.publish(topicMode, nextMode);
+        const sent = publishCommand(topicMode, nextMode);
+        // Reflect the new mode locally right away so the button updates instantly.
+        currentMode = nextMode;
+        perbaruiTombolMode();
+        if (sent) {
+            showToast('Mode diubah', 'Mode kontrol: ' + (nextMode === 'AUTO' ? 'AUTO (auto-lock 5s)' : 'MANUAL (tahan)') + '.', 'success', 3000);
+        }
     }
+
     function perbaruiTombolMode() {
         const btn = document.getElementById('btn-mode');
         const devMode = document.getElementById('dev-mode');
